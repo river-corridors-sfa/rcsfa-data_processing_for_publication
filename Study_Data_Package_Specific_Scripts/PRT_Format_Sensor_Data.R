@@ -2,14 +2,12 @@
 #
 # Format PRT sensor data for publishing 
 # 
-# Status: In progress
-
-# Note: need to filter L1 and L2 for barotroll 
+# Status: Complete
 #
 # =============================================================================
-#
-# Author: Brieanne Forbes
-# 19 August 2026 (last revised 2026-11-23)
+# 
+# Author: Brieanne Forbes (with help from ChatGPT)
+# 19 August 2026 (last revised 2026-12-03)
 
 rm(list=ls(all=T))
 
@@ -26,7 +24,7 @@ headers_dir <- "C:/Users/forb086/OneDrive - PNNL/Core Richland and Sequim Lab-Fi
 
 inst_methods_dir <- "C:/Users/forb086/OneDrive - PNNL/Core Richland and Sequim Lab-Field Team - Data Generation and Files/Workflows-MethodsCodes/Methods_Codes/Installation_Methods_and_Flags.xlsx"
 
-cutoff <- as.Date("2026-06-09") # cutoff for v1 of data package
+cutoff <- as.Date("2026-06-09") # cutoff for v2 of data package
 
 cutoffs <- tribble( # data after the trip are removed from v1, these datetimes are from the field metadata
   ~Site_ID, ~Cutoff,
@@ -66,28 +64,77 @@ inst_methods <- read_xlsx(inst_methods_dir)%>%
 
 # ================================== L1 EXO =====================================
 
+# Standardize EXO column names
+rename_exo_columns <- function(x) {
+  x %>%
+    str_remove("^Mean5sec_") %>%
+    str_replace("^Stdev5sec_", "Stdev_") %>%
+    str_remove("_YSI") %>%
+    str_remove("_Calculated") %>%
+    str_replace_all("Absolute_Pressure", "Water_Pressure")
+}
+
 for (l1 in l1_files) {
   
-  l1_data <- read_csv(l1, col_types = cols(.default = col_character())) %>%
-    rename_with(
-      ~ .x %>%
-        str_remove("^Mean5sec_") %>%
-        str_replace("^Stdev5sec_", "Stdev_")%>%
-        str_remove("_YSI")%>%
-        str_remove("_Calculated")
+  l1_data <- read_csv(
+    l1, 
+    col_types = cols(.default = col_character())
+  ) %>%
+    rename_with(rename_exo_columns) %>%
+    mutate(
+      Out_of_Bounds = map_chr(
+        Out_of_Bounds,
+        function(x) {
+          
+          if (is.na(x) || str_trim(x) %in% c("", "N/A")) {
+            return("N/A")
+          }
+          
+          x <- str_split(x, "\\s*[,;]\\s*")[[1]] %>%
+            str_trim()
+          
+          x <- x[!x %in% c("", "N/A")]
+          
+          x <- x %>%
+            rename_exo_columns() %>%
+            unique()
+          
+          if (length(x) == 0) {
+            return("N/A")
+          }
+          
+          str_c(x, collapse = "; ")
+        }
+      )
     ) %>%
     relocate(
       Dissolved_Oxygen_Saturation,
       Stdev_Dissolved_Oxygen_Saturation,
       .after = Stdev_Dissolved_Oxygen
-    )%>%
+    ) %>%
     relocate(
       Out_of_Bounds,
       .after = n_burst
-    )%>%
+    ) %>%
     mutate(DateTime = paste0(" ", as.character(DateTime)))
-  
+
   columns <- colnames(l1_data)
+  
+  unknown_oob <- l1_data %>%
+    pull(Out_of_Bounds) %>%
+    str_split("\\s*;\\s*") %>%
+    unlist() %>%
+    unique() %>%
+    setdiff(c(columns, "N/A", "", NA_character_))
+  
+  if (length(unknown_oob) > 0) {
+    warning(
+      "Unrecognized Out_of_Bounds column names in ",
+      basename(l1), ": ",
+      paste(unknown_oob, collapse = ", "),
+      call. = FALSE
+    )
+  }
   
   filtered_headers <- headers %>%
     filter(Sensor == 'exo' &Column_Header %in% columns)%>%
@@ -154,7 +201,8 @@ out_of_bounds_names <- c(
   Mean5sec_pH                                     = "pH",
   Mean5sec_Turbidity                              = "Turb",
   Mean5sec_fDOM_QSU                               = "fDOM",
-  Mean5sec_Absolute_Pressure                      = "AbsPress",
+  Mean5sec_Absolute_Pressure                      = "WatPress",
+  Mean5sec_Water_Pressure                         = "WatPress",
   Mean5sec_Depth                                  = "Depth",
   Mean5sec_Battery                                = "Battery",
   n_burst                                         = "Burst"
